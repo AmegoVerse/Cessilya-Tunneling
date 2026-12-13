@@ -6,9 +6,15 @@ import android.net.VpnService
 import android.os.*
 import android.text.InputType
 import android.widget.*
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
+import android.view.*
 
 class MainActivity : Activity() {
     private val modes = arrayOf("SSH", "SSH_SSL", "SSH_WS", "XRAY")
+    private val green = 0xFF1DA851.toInt()
+    private val dark = 0xFF121317.toInt()
+    private val card = 0xFF1D1F23.toInt()
     private lateinit var mode: Spinner
     private lateinit var fields: List<EditText>
     private lateinit var key: EditText
@@ -17,45 +23,129 @@ class MainActivity : Activity() {
     private lateinit var root: CheckBox
     private var imported: Config? = null
 
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun shape(color: Int, stroke: Int = 0) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(14).toFloat(); if (stroke != 0) setStroke(dp(1), stroke)
+    }
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun wide(top: Int = 8) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
+    private fun label(t: String, size: Float = 13f) = TextView(this).apply { text = t; textSize = size; setTextColor(0xFFAAB0BA.toInt()) }
+    private fun section(parent: LinearLayout, title: String) = column().also {
+        it.background = shape(card, 0xFF3A3D44.toInt()); it.setPadding(dp(14), dp(14), dp(14), dp(14))
+        it.addView(label(title)); parent.addView(it, wide(12))
+    }
+    private fun button(parent: LinearLayout, t: String, color: Int = 0xFF2A2D33.toInt(), f: () -> Unit) = Button(this).also {
+        it.text = t; it.isAllCaps = false; it.setTextColor(Color.WHITE); it.background = shape(color); it.stateListAnimator = null
+        it.setOnClickListener { runCatching(f).onFailure { e -> Log.add("Error: ${e.message}") } }
+        parent.addView(it, wide())
+    }
+    private fun input(parent: LinearLayout, h: String, secret: Boolean = false) = EditText(this).also {
+        it.hint = h; it.setSingleLine(); it.textSize = 15f; it.background = shape(dark, 0xFF3A3D44.toInt())
+        it.setTextColor(Color.WHITE); it.setHintTextColor(0xFF777D88.toInt()); it.setPadding(dp(12), dp(12), dp(12), dp(12))
+        if (secret) it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        parent.addView(it, wide())
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 40, 40, 40) }
-        box.addView(ImageView(this).apply { setImageResource(R.drawable.logo); adjustViewBounds = true; maxHeight = 420 })
-        mode = Spinner(this).also { it.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, modes); box.addView(it) }
-        fun input(h: String, secret: Boolean = false) = EditText(this).also {
-            it.hint = h; it.setSingleLine()
-            if (secret) it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            box.addView(it)
+        window.statusBarColor = dark; window.navigationBarColor = dark
+        val screen = column().apply { setBackgroundColor(dark); fitsSystemWindows = true }
+        screen.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(10))
+            addView(ImageView(context).apply { setImageResource(R.drawable.logo); setBackgroundColor(Color.WHITE) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            addView(label("  Cessilya Tunneling", 20f).apply { setTextColor(Color.WHITE) })
+        })
+        val tabs = LinearLayout(this); screen.addView(tabs)
+        val pages = FrameLayout(this); screen.addView(pages, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun page(): Pair<ScrollView, LinearLayout> {
+            // lebar dibatasi agar rapi di tablet / landscape
+            val c = column().apply { setPadding(dp(14), 0, dp(14), dp(16)) }
+            val w = minOf(resources.displayMetrics.widthPixels, dp(600))
+            val sv = ScrollView(this).apply { addView(c, FrameLayout.LayoutParams(w, -2, Gravity.CENTER_HORIZONTAL)) }
+            pages.addView(sv); return sv to c
         }
-        fields = listOf(input("Host"), input("Port"), input("Username"), input("Password", true),
-            input("SNI (opsional)"), input("Path WebSocket (/)"),
-            input("Port UDPGW (mis. 7300, kosong = mati)"), input("Xray: link vless/vmess/trojan atau JSON", true))
-        key = input("Kata sandi file .czl (min. 8)", true)
-        days = input("Masa berlaku ekspor (hari, 0 = tanpa batas)")
-        lock = CheckBox(this).also { it.text = "Kunci config"; box.addView(it) }
-        root = CheckBox(this).also { it.text = "Config menolak perangkat root"; box.addView(it) }
+        val (setup, form) = page()
+        val (logs, logBox) = page()
+        val tabViews = listOf("SSH", "LOG").map { n ->
+            TextView(this).apply { text = n; gravity = Gravity.CENTER; textSize = 16f; setPadding(0, dp(12), 0, dp(12)) }
+                .also { tabs.addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+        }
+        fun select(i: Int) {
+            setup.visibility = if (i == 0) View.VISIBLE else View.GONE
+            logs.visibility = if (i == 1) View.VISIBLE else View.GONE
+            tabViews.forEachIndexed { n, t -> t.setTextColor(if (n == i) green else Color.GRAY) }
+        }
+        tabViews.forEachIndexed { i, t -> t.setOnClickListener { select(i) } }
+        select(0)
+
+        val method = section(form, "METODE KONEKSI")
+        mode = Spinner(this).also {
+            it.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
+                arrayOf("SSH langsung", "SSH + SSL/SNI", "SSH + WebSocket", "Xray / V2Ray"))
+            method.addView(it, wide())
+        }
+        val sni = input(method, "SNI (kosong = host)")
+        val path = input(method, "Path WebSocket (/)")
+        val xray = input(method, "Link vless/vmess/trojan atau JSON", true)
+        val server = section(form, "DETAIL SERVER")
+        val host = input(server, "Host / IP server SSH")
+        val port = input(server, "Port").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        val user = input(server, "Username")
+        val pass = input(server, "Password", true)
+        val udp = input(server, "Port UDPGW (mis. 7300, opsional)")
+        val quick = input(server, "host:port@user:pass")
+        fields = listOf(host, port, user, pass, sni, path, udp, xray)
+        button(server, "Terapkan tempel cepat") {
+            val m = Regex("^([^:@\\s]+):(\\d+)@([^:]+):(.*)$").find(quick.text.toString().trim())
+            require(m != null && imported?.locked != true) { "Format salah atau config terkunci" }
+            m.groupValues.drop(1).forEachIndexed { n, v -> fields[n].setText(v) }
+        }
+        mode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
+                fun show(view: View, on: Boolean) { view.visibility = if (on) View.VISIBLE else View.GONE }
+                show(sni, i == 1 || i == 2); show(path, i == 2); show(xray, i == 3); show(server, i != 3)
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+
         val prefs = getSharedPreferences("app", MODE_PRIVATE)
-        box.addView(CheckBox(this).apply {
-            text = "Share Net: SOCKS5 :1080 (XRAY juga HTTP :8080), tanpa password"
+        val tools = section(form, "ALAT")
+        tools.addView(Switch(this).apply {
+            text = "Share Net (tanpa password)"; setTextColor(Color.WHITE)
             isChecked = prefs.getBoolean("share", false)
             setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("share", on).apply() }
-        })
-        fun button(t: String, f: () -> Unit) = box.addView(Button(this).apply {
-            text = t; setOnClickListener { runCatching(f).onFailure { Log.add("Error: ${it.message}") } }
-        })
-        button("START") { VpnService.prepare(this)?.let { startActivityForResult(it, 1) } ?: start() }
-        button("STOP") { startService(Intent(this, TunnelService::class.java)) }
-        button("Filter aplikasi (lewati VPN)") { pickApps() }
-        button("Impor .czl") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 2) }
-        button("Ekspor .czl") {
+        }, wide())
+        button(tools, "Filter aplikasi") { pickApps() }
+        val file = section(form, "CONFIG .CZL")
+        key = input(file, "Kata sandi file (min. 8)", true)
+        days = input(file, "Masa berlaku (hari, 0 = selamanya)")
+        lock = CheckBox(this).also { it.text = "Kunci config"; it.setTextColor(Color.WHITE); file.addView(it) }
+        root = CheckBox(this).also { it.text = "Tolak perangkat root"; it.setTextColor(Color.WHITE); file.addView(it) }
+        button(file, "Impor .czl") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 2) }
+        button(file, "Ekspor .czl") {
             require(key.text.length >= 8) { "Kata sandi minimal 8 karakter" }
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "config.czl"), 3)
         }
-        val log = TextView(this).also { box.addView(it) }
-        Log.listener = { runOnUiThread { log.text = Log.lines.toString() } }
+
+        button(logBox, "Hapus log") { Log.lines.clear(); Log.listener?.invoke() }
+        val log = label("", 12f).apply { setTextColor(Color.WHITE); typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
+        logBox.addView(log, wide())
+
+        val bar = column().apply { setPadding(dp(14), 0, dp(14), dp(10)) }
+        screen.addView(bar)
+        val connect = button(bar, "HUBUNGKAN", green) {
+            if (Log.running) startService(Intent(this, TunnelService::class.java))
+            else { select(1); VpnService.prepare(this)?.let { startActivityForResult(it, 1) } ?: start() }
+        }
+        Log.listener = { runOnUiThread {
+            log.text = Log.lines.toString()
+            connect.text = if (Log.running) "PUTUSKAN" else "HUBUNGKAN"
+            connect.background = shape(if (Log.running) 0xFFC0392B.toInt() else green)
+            if (logs.visibility == View.VISIBLE) logs.post { logs.fullScroll(View.FOCUS_DOWN) }
+        } }
         Log.listener?.invoke()
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(box) })
+        setContentView(screen)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 0)
         if (b == null) openIntent(intent)
     }

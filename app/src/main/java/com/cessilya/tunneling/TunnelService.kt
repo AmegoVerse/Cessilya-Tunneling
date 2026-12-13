@@ -16,8 +16,9 @@ import kotlin.concurrent.thread
 
 object Log {
     val lines = StringBuilder()
+    @Volatile var running = false
     var listener: (() -> Unit)? = null
-    @Synchronized fun add(s: String) { lines.appendLine(s); listener?.invoke() }
+    @Synchronized fun add(s: String) { lines.appendLine("[${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())}] $s"); listener?.invoke() }
 }
 
 class TunnelService : VpnService() {
@@ -34,6 +35,7 @@ class TunnelService : VpnService() {
         nm.createNotificationChannel(NotificationChannel("vpn", "VPN", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "vpn")
             .setSmallIcon(R.drawable.logo).setContentTitle("Cessilya Tunneling aktif").build())
+        Log.running = true
         thread {
             try { connect(Config.parse(json)) }
             catch (e: Exception) { Log.add("Gagal: ${e.message}"); shutdown() }
@@ -64,17 +66,23 @@ class TunnelService : VpnService() {
         if (c.mode != "SSH") conn.setProxyData(object : ProxyData {
             override fun openConnection(hostname: String, port: Int, connectTimeout: Int) = transport(c, connectTimeout)
         })
+        Log.add("Server SSH ${c.host}:${c.port}")
         // Trust-on-first-use: kunci server disimpan, perubahan ditolak
-        conn.connect(object : ServerHostKeyVerifier {
+        val info = conn.connect(object : ServerHostKeyVerifier {
             override fun verifyServerHostKey(hostname: String, port: Int, algo: String, key: ByteArray): Boolean {
                 val prefs = getSharedPreferences("hosts", MODE_PRIVATE)
                 val id = "$hostname:$port:$algo"
+                Log.add("Finger Print: " + java.security.MessageDigest.getInstance("MD5").digest(key).joinToString(":") { "%02x".format(it) })
                 val now = Base64.encodeToString(key, Base64.NO_WRAP)
                 val old = prefs.getString(id, null) ?: now.also { prefs.edit().putString(id, it).apply() }
                 return old == now
             }
         }, 15000, 20000)
+        Log.add("Key exchange algorithm: ${info.keyExchangeAlgorithm}")
+        Log.add("Using algorithm: ${info.clientToServerCryptoAlgorithm} ${info.clientToServerMACAlgorithm}")
+        Log.add("Autentikasi ${c.user}")
         check(conn.authenticateWithPassword(c.user, c.pass)) { "Username/password salah" }
+        Log.add("Autentikasi berhasil")
         socks = Socks(conn, c.udpgw, share)
         conn.addConnectionMonitor { Log.add("SSH terputus"); shutdown() }
 
@@ -82,6 +90,7 @@ class TunnelService : VpnService() {
     }
 
     private fun startTun(udp: String, bypass: Set<String>) {
+        Log.add("Setup VPN (DNS lewat tunnel)")
         val builder = Builder().setSession("Cessilya").setMtu(1500)
             .addAddress("198.18.0.1", 30).addRoute("0.0.0.0", 0).addDnsServer("198.18.0.2")
             .addDisallowedApplication(packageName) // cegah loop routing
@@ -112,17 +121,23 @@ mapdns:
         var s = Socket()
         s.connect(InetSocketAddress(c.host, c.port), timeout)
         s.soTimeout = timeout
+        Log.add("Terhubung ke socket ${s.inetAddress.hostAddress}:${c.port}")
         val name = c.sni.ifBlank { c.host }
         if (c.mode == "SSH_SSL" || (c.mode == "SSH_WS" && c.port == 443)) {
             val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(s, name, c.port, true) as SSLSocket
             tls.sslParameters = tls.sslParameters.apply { serverNames = listOf(SNIHostName(name)) }
+            Log.add("SSL handshake dengan $name")
             tls.startHandshake()
-            Log.add("TLS OK")
+            Log.add("Handshake selesai")
+            Log.add("Protocol: ${tls.session.protocol}")
+            Log.add("CipherSuite: ${tls.session.cipherSuite}")
+            Log.add("PeerPrincipal: ${tls.session.peerPrincipal.name}")
             s = tls
         }
         if (c.mode == "SSH_WS") {
             val key = Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
+            Log.add("Mengirim permintaan WebSocket: GET ${c.path.ifBlank { "/" }} (Host: $name)")
             s.getOutputStream().write(("GET ${c.path.ifBlank { "/" }} HTTP/1.1\r\nHost: $name\r\n" +
                 "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\n" +
                 "Sec-WebSocket-Version: 13\r\n\r\n").toByteArray())
@@ -145,6 +160,8 @@ mapdns:
         socks?.close(); socks = null
         xray?.let { it.stopLoop(); Log.add("Xray berhenti") }; xray = null
         ssh?.let { ssh = null; thread { it.close() }; Log.add("Berhenti") }
+        Log.running = false
+        Log.listener?.invoke()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
